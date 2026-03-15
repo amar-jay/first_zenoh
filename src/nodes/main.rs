@@ -1,14 +1,15 @@
+use std::time::Duration;
+
 use clap::{Parser, ValueEnum};
 use nanoid::nanoid;
-use zenoh::{bytes::Encoding, config::WhatAmI, session};
+use tokio::time::sleep;
+use zenoh::{bytes::Encoding, config::WhatAmI};
 use serde::{Serialize, Deserialize};
 
 #[derive(Debug, Clone, ValueEnum)]
 enum ZenohType {
 	Subscribe,
 	Publish,
-	Push,
-	Pull,
 	Query,
 	Reply
 }
@@ -47,14 +48,13 @@ async fn main() {
 		if cli.scouting {
 			scouting().await;
 		} else if cli.topics {
-			topics(&session).await;
+			topics(&session, &cli).await;
 		} else {
 			match cli._type {
 				ZenohType::Subscribe => subscribe(&session, &cli).await,
 				ZenohType::Publish => publish(&session, &cli).await,
 				ZenohType::Query => query(&session, &cli).await,
 				ZenohType::Reply => reply(&session, &cli).await,
-				_ => ()
 			}
 		}
 
@@ -116,34 +116,34 @@ async fn subscribe(session: &zenoh::Session, cli: &Cli) {
 		}
 }
 
-async fn push(session: &zenoh::Session, cli: &Cli) {
-
-}
-
-async fn pull(session: &zenoh::Session, cli: &Cli) {
-
-}
-
 async fn reply(session: &zenoh::Session, cli: &Cli) {
 	  let topic = cli.topic.clone().unwrap_or("translate/turkish/hello".to_string());
     let queryable = session.declare_queryable(&topic).await.unwrap();
     while let Ok(query) = queryable.recv_async().await {
-        query.reply(&topic, "merhaba").await.unwrap();
+		    sleep(Duration::from_secs(10)).await;
+        let payload = query.payload().unwrap().try_to_string().unwrap();
+				if payload == "Hello" {
+					query.reply(&topic, "Merhaba".to_string()).await.unwrap();
+				} else {
+					query.reply(&topic, format!("P: {}, R: Hey", payload.to_string())).await.unwrap();
+				}
     }
 }
 
 async fn query(session: &zenoh::Session, cli: &Cli) {
 	  let topic = cli.topic.clone().unwrap_or("translate/turkish/hello".to_string());
-    let replies = session.get(topic).await.unwrap();
+    let replies = session.get(topic).payload(cli.message.as_ref().unwrap()).timeout(Duration::from_secs(20)).await.unwrap();
     while let Ok(reply) = replies.recv_async().await {
-        println!(">> Received {:?}", reply.result());
+			let result = reply.result().unwrap();
+        println!(">> Received {}", result.payload().try_to_string().unwrap());
     }
 }
 
-async fn topics(session: &zenoh::Session) {
+async fn topics(session: &zenoh::Session, cli: &Cli) {
     println!("Discovering active topics in the network...");
 
-    let replies = match session.liveliness().get("**").await {
+	  let topic = cli.topic.clone().unwrap_or("**".to_string());
+    let replies = match session.liveliness().get(topic).await {
         Ok(r) => r,
         Err(err) => {
             eprintln!("Failed to query liveliness tokens: {:?}", err);
